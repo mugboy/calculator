@@ -103,6 +103,11 @@ nav a[aria-current="page"] { border-bottom: .12rem solid currentColor; font-weig
 	background: #d7e1e2;
 	font-size: .75rem;
 }
+.integer-panel form, .integer-panel li { display: grid; gap: .4rem; }
+.integer-panel h2 { font-size: 1em; margin: .4rem 0 0; }
+.integer-panel ol { display: grid; gap: .6rem; list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.integer-panel ol:empty { display: none; }
+.integer-panel button:disabled { opacity: .55; cursor: default; }
 .integer-panel input, .integer-panel button { font: inherit; padding: .4rem; min-width: 0; }
 .integer-panel button { min-height: 0; background: #ffc078; }
 @media (min-width: 76em) {

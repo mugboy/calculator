@@ -1,18 +1,19 @@
 import React, { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { closingsNeeded, evaluate, insert } from './calculator.js'
+import { closingsNeeded, evaluate, insert, integerExpression } from './calculator.js'
 import './style.css'
+import { expandVariables, loadMemory } from './memory.js'
 
 const keys = ['1', '−', 'exp', 'ln', '(', ')', 'AC', 'DEL', '=']
 /** Apply a keypad action to the selection in the expression field. */
-function press(field, setExpression, setResult, event) {
+function press(field, setExpression, setResult, history, event) {
 	const input = field.current
 	const key = event.currentTarget.value
 	let start = input.selectionStart
 	let end = input.selectionEnd
 	if (key === '=') {
 		try {
-			setResult(evaluate(input.value, true))
+			setResult(evaluate(expandVariables(input.value, history), true))
 		} catch (error) {
 			setResult(error.message)
 		}
@@ -22,7 +23,7 @@ function press(field, setExpression, setResult, event) {
 			start = 0
 			end = input.value.length
 		} else if (key === 'DEL' && start === end) {
-			const previous = input.value.slice(0, start).match(/(?:exp\(|ln\(|.)$/u)
+			const previous = input.value.slice(0, start).match(/(?:V[0-9]+|exp\(|ln\(|.)$/u)
 			start -= previous?.[0].length ?? 0
 		} else if (key !== 'DEL') {
 			replacement = insert('', key)
@@ -56,13 +57,82 @@ function blockNativeEdits(field) {
 	return input.removeEventListener.bind(input, 'beforeinput', preventFieldEdit)
 }
 
+const imaginaryUnitExpression = 'exp(exp(ln(ln(-1))-ln(1-(-1))))'
+
+/** Group a converted integer when inserting it into a larger expression. */
+function insertInteger(field, setExpression, setResult, event) {
+	event.preventDefault()
+	const input = field.current
+	let text = integerExpression(BigInt(event.currentTarget.elements.integer.value))
+	if (input.selectionEnd - input.selectionStart < input.value.length && !/^1+$/.test(text)) {
+		text = '(' + text + ')'
+	}
+	insertOperand(field, setExpression, setResult, text)
+}
+
+/** Replace the selection with a cheat-panel operand and return to the keypad. */
+function insertOperand(field, setExpression, setResult, text) {
+	const input = field.current
+	input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end')
+	setExpression(input.value)
+	setResult('')
+	input.focus({ preventScroll: true })
+}
+
+/** Keep the current session usable even if browser storage is unavailable. */
+function updateMemory(setHistory, entries) {
+	setHistory(entries)
+	try {
+		localStorage.setItem('calculator.variables', JSON.stringify(entries))
+	} catch {
+		// Browser storage may be disabled or full.
+	}
+}
+
+/** Save a valid expression and freeze the values of any variables it references. */
+function saveVariable(expression, history, setHistory, setResult) {
+	try {
+		const expanded = expandVariables(expression, history)
+		evaluate(expanded)
+		const name = 'V' + (history.length + 1)
+		updateMemory(setHistory, [...history, { name, source: expression, expanded }])
+	} catch (error) {
+		setResult(error.message)
+	}
+}
+
+/** Expand every reference in the editor before optionally clearing its definitions. */
+function expandEditor(field, history, setExpression, setResult, setHistory, clear) {
+	try {
+		const text = expandVariables(field.current.value, history)
+		setExpression(text)
+		setResult('')
+	} catch (error) {
+		setResult(error.message)
+	}
+	if (clear) updateMemory(setHistory, [])
+}
+
+/** Show each saved definition with a reusable insertion button. */
+function renderVariable(insertVariable, entry) {
+	return (
+		<li key={entry.name}>
+			<code>{entry.name} = {entry.source}</code>
+			<button type="button" onClick={insertVariable.bind(null, entry.name)}>Insert {entry.name}</button>
+		</li>
+	)
+}
+
 /** Render the named functions, calculation display, and nine-key keypad. */
 function Calculator() {
 	const field = useRef(null)
 	React.useEffect(blockNativeEdits.bind(null, field), [])
 	const [expression, setExpression] = useState('')
 	const [result, setResult] = useState('')
-	const onKey = press.bind(null, field, setExpression, setResult)
+	const [history, setHistory] = useState(loadMemory)
+	const onKey = press.bind(null, field, setExpression, setResult, history)
+	const insertVariable = insertOperand.bind(null, field, setExpression, setResult)
+	const expand = expandEditor.bind(null, field, history, setExpression, setResult, setHistory)
 	return (
 		<>
 			<h1>Complex calculator</h1>
@@ -79,6 +149,19 @@ function Calculator() {
 					{keys.map(renderKey.bind(null, onKey))}
 				</div>
 			</section>
+			<aside className="integer-panel">
+				<form onSubmit={insertInteger.bind(null, field, setExpression, setResult)}>
+					<label htmlFor="cheat-integer">Integer cheat panel</label>
+					<input id="cheat-integer" name="integer" type="text" required pattern="[+\-]?[0-9]+" placeholder="e.g. 8" />
+					<button type="submit">Insert integer</button>
+					<button type="button" onClick={insertOperand.bind(null, field, setExpression, setResult, imaginaryUnitExpression)}>Insert i</button>
+				</form>
+				<h2>Variable memory</h2>
+				<button type="button" disabled={!expression.trim()} onClick={saveVariable.bind(null, expression, history, setHistory, setResult)}>Save as V{history.length + 1}</button>
+				<ol aria-label="Variable history">{history.map(renderVariable.bind(null, insertVariable))}</ol>
+				<button type="button" disabled={!/V[0-9]+/.test(expression)} onClick={expand.bind(null, false)}>Expand all variables</button>
+				<button type="button" disabled={!history.length} onClick={expand.bind(null, true)}>CLEAR MEMORY</button>
+			</aside>
 			<p>These are the minimum elementary functions needed to create any complex number.</p>
 		</>
 	)
@@ -126,7 +209,7 @@ function ImaginaryNumbers() {
 			<p>A complex number has the form <var>a + bi</var>, where <var>a</var> is the real part and <var>i² = −1</var>. You can produce an imaginary part by taking the natural logarithm of a negative number.</p>
 			<p>Start with <kbd>AC</kbd>, then press <kbd>ln</kbd>, <kbd>-</kbd>, <kbd>1</kbd>, <kbd>)</kbd>, and <kbd>=</kbd>. The result is <code>iπ</code>, which has real part zero and imaginary part π.</p>
 			<p>To get both a real and an imaginary part, press <kbd>AC</kbd> and enter <code>1-ln(-1)</code>. Press <kbd>=</kbd> to see <code>1 − iπ</code>. Its real part is 1 and its imaginary part is −π.</p>
-			<p>For the imaginary unit <var>i</var> itself, enter <code>exp(exp(ln(ln(-1))-ln(1-(-1))))</code>. The inner exponential gives iπ/2. By Euler’s formula, the outer exponential gives cos(π/2) + i sin(π/2) = i.</p>
+			<p>For the imaginary unit <var>i</var> itself, use the cheat panel’s <strong>Insert i</strong> button or enter <code>{imaginaryUnitExpression}</code>. The inner exponential gives iπ/2. By Euler’s formula, the outer exponential gives cos(π/2) + i sin(π/2) = i.</p>
 			<p>To get π, enter <code>exp(ln(ln(-1))-exp(ln(ln(-1))-ln(1-(-1))))</code>. The exponential difference rule turns this into iπ divided by i, giving π.</p>
 		</article>
 	)
@@ -156,7 +239,7 @@ function App() {
 				<a href="#guide" aria-current={page === '#guide' ? 'page' : undefined}>Guide</a>
 				<a href="#imaginary-numbers" aria-current={page === '#imaginary-numbers' ? 'page' : undefined}>Imaginary</a>
 			</nav>
-			<div hidden={page !== '#calculator'}>
+			<div className="calculator-page" hidden={page !== '#calculator'}>
 				<Calculator />
 			</div>
 			{page === '#guide' && <Guide />}

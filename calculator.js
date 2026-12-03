@@ -156,6 +156,7 @@ function ratio(numerator, denominator) {
 
 /** Divide nonzero exponential factors, preserving exact symbolic values. */
 function divide(left, right) {
+	if (right.value === 0n) throw Error('Division by zero')
 	if (left.op === 'neg') return negate(divide(left.arg, right))
 	if (right.op === 'neg') return negate(divide(left, right.arg))
 	if (right.value === 1n) return left
@@ -222,7 +223,8 @@ function apply(op, arg) {
 function operand(state) {
 	const token = state.tokens[state.index++]
 	if (token === '-') return negate(operand(state))
-	if (/^1+$/.test(token)) return integer(BigInt(token))
+	if (/^[0-9]+$/.test(token)) return integer(BigInt(token))
+	if (token === 'i') return imaginaryUnit
 	if (!['(', 'ln', 'exp'].includes(token)) throw Error('Expected an operand')
 	if (token !== '(' && state.tokens[state.index++] !== '(') throw Error('Expected (')
 	const arg = difference(state)
@@ -230,12 +232,25 @@ function operand(state) {
 	return token === '(' ? arg : apply(token, arg)
 }
 
-/** Parse subtraction from left to right. */
-function difference(state) {
+/** Parse explicit products, quotients and imaginary coefficients such as 36i. */
+function product(state) {
 	let value = operand(state)
-	while (state.tokens[state.index] === '-') {
-		state.index++
-		value = subtract(value, operand(state))
+	while (['*', '/', 'i'].includes(state.tokens[state.index])) {
+		const op = state.tokens[state.index]
+		if (op !== 'i') state.index++
+		const right = operand(state)
+		value = op === '/' ? divide(value, right) : multiply(value, right)
+	}
+	return value
+}
+
+/** Parse sums and differences after their products have been grouped. */
+function difference(state) {
+	let value = product(state)
+	while (['-', '+'].includes(state.tokens[state.index])) {
+		const op = state.tokens[state.index++]
+		const right = product(state)
+		value = subtract(value, op === '+' ? negate(right) : right)
 	}
 	return value
 }
@@ -262,6 +277,49 @@ function logInteger(value) {
 	return logSeries(mantissa) + (bits.length - 1) * logSeries(2)
 }
 
+/** Use Euler's formula for an exponential given its real and imaginary parts. */
+function complexExp(a, b) {
+	const radius = Math.exp(a)
+	return [radius * Math.cos(b), radius * Math.sin(b)]
+}
+
+/** Evaluate a simplified expression as a pair of real and imaginary components. */
+function complexValue(node) {
+	if (node.op === 'integer') return [Number(node.value), 0]
+	if (node === pi) return [Math.PI, 0]
+	if (node === imaginaryUnit) return [0, 1]
+	const turns = quarterTurns(node)
+	if (turns !== undefined) return [0, Number(turns) * Math.PI / 2]
+	if (node.arg) {
+		const [a, b] = complexValue(node.arg)
+		if (node.op === 'neg') return [-a, -b]
+		if (node.op === 'exp') return complexExp(a, b)
+		return [Math.log(Math.hypot(a, b)), Math.atan2(b || 0, a)]
+	}
+	if (node.op === 'quotient' && node.left.value === 1n && node.right.op === 'exp') {
+		const [a, b] = complexValue(node.right.arg)
+		return complexExp(-a, -b)
+	}
+	const [a, b] = complexValue(node.left)
+	const [c, d] = complexValue(node.right)
+	if (node.op === 'sum') return [a + c, b + d]
+	if (node.op === 'diff') return [a - c, b - d]
+	if (node.op === 'product') return [a * c - b * d, a * d + b * c]
+	const scale = Math.max(Math.abs(c), Math.abs(d))
+	const x = c / scale
+	const y = d / scale
+	const denominator = x * x + y * y
+	return [((a / scale) * x + (b / scale) * y) / denominator,
+		((b / scale) * x - (a / scale) * y) / denominator]
+}
+
+/** Identify expressions whose remaining symbolic terms include imaginary values. */
+function hasImaginaryTerm(node) {
+	if (node === imaginaryUnit || node === imaginaryPi || node.op === 'angle') return true
+	if (node.arg) return hasImaginaryTerm(node.arg)
+	return Boolean(node.left && (hasImaginaryTerm(node.left) || hasImaginaryTerm(node.right)))
+}
+
 /** Approximate Euler's number and principal logarithms of nonzero integers. */
 function decimalApproximation(node) {
 	if (isEulerNumber(node)) return Number(Math.E.toPrecision(12)).toString()
@@ -270,11 +328,15 @@ function decimalApproximation(node) {
 	if (node.op === 'sum' && node.right === imaginaryPi && node.left.op === 'ln' && node.left.arg.value > 0n) {
 		return decimalApproximation(node.left) + ' + ' + decimalApproximation(imaginaryPi)
 	}
+	if (hasImaginaryTerm(node)) {
+		const [realPart, imaginaryPart] = complexValue(node)
+		if (Number.isFinite(realPart) && imaginaryPart === 0) return Number(realPart.toPrecision(12)).toString()
+	}
 }
 
 /** Parse the expression and optionally append a series approximation for integer logs. */
 export function evaluate(expression, showDecimal = false) {
-	const tokens = expression.replaceAll('−', '-').match(/1+|exp|ln|\S/g) ?? []
+	const tokens = expression.replaceAll('−', '-').replaceAll('×', '*').match(/[0-9]+|exp|ln|\S/g) ?? []
 	const state = { tokens, index: 0 }
 	const result = difference(state)
 	if (state.index !== tokens.length) throw Error('Unexpected input')
